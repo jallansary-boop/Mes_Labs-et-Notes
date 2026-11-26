@@ -1,0 +1,99 @@
+Labo — Détection avec Suricata et Eveboxe:
+1.1 Installer les outils:
+sudo apt update
+sudo apt install -y suricata suricata-update tcpreplay jq git unzip curlsudo systemctl disable --now suricata
+suricata -V
+.2 Récupérer le matériel:
+git clone --depth 1 https://github.com/SnailLabs-dev/Labs.git ~/Labs
+cp -r ~/Labs/Suricata ~/labo
+cd ~/labo
+chmod +x analyser.sh
+unzip -P infected_20210910 "$HOME/Labs/Exercice Angry Poutine/2021-09-10-traffic-
+analysis-exercise.pcap.zip"
+mv 2021-09-10-traffic-analysis-exercise.pcap angry-poutine.pcap
+sha256sum angry-poutine.pcap
+L'empreinte attendue commence par a9576008f7fd et se termine par
+b2937a205cd214cdde09f6924f0921b8e266dd12.
+
+Q1.
+Option/Rôle:
+-c/Fichier de configuration principal
+--/includeFichier ajouté qui modifie certaines clés
+-S/Utilise seulement ce fichier de règles, sans ceux de la configuration
+-r/Lit une capture plutôt qu'une interface
+-k/ noneNe rejette pas les paquets selon leur somme de contrôle
+-l/Dossier des journaux
+Q2. HOME_NET décrit le réseau que le capteur protège dans le trafic observé. Ici, c'est 10.9.10.0/24.
+L'adresse de la VM d'analyse n'apparaît jamais dans la capture.
+Q3. Une capture peut contenir des sommes de contrôle invalides, souvent à cause du déchargement
+vers la carte réseau. Suricata pourrait alors ignorer ces paquets et manquer des sessions
+
+Q1. On trouve notamment alert, dns, http, tls, smb, dcerpc, fileinfo, krb5, ldap, dhcp, flow,
+anomaly, mdns et stats. Suricata est aussi un moteur de surveillance de la sécurité réseau (NSM) : il
+journalise les protocoles, les flux et les fichiers même sans alerte.
+Q2. Non, NetFlow ne le montre pas. Ici, 11 événements krb5 portent hobart.gunnarsson, et 7 valent
+<empty>.
+jq -r 'select(.event_type=="krb5") | .krb5.cname' sortie/eve.json | sort | uniq -c
+Q3. 34 connexions : 33 vers 94.158.245.52 et une vers 167.172.37.9.
+jq -r 'select(.event_type=="tls" and .tls.sni==null) | .dest_ip' sortie/eve.json |
+sort | uniq -cQ4. Le flow_id relie une alerte aux événements HTTP, fichier et flux de la même connexion. L'analyste
+passe ainsi de l'alerte au contexte sans chercher dans les paquets.
+F=$(jq -r 'select(.event_type=="http" and .http.hostname=="simpsonsavingss.com") |
+.flow_id' sortie/eve.json)
+jq -c --argjson f "$F" 'select(.flow_id==$f) | .event_type' sortie/eve.json
+Q5. Accepter notamment : IP et MAC du poste, compte et domaine Kerberos, noms DNS, URL, User-
+Agent, nom de fichier proposé, SNI et champs du certificat. Le SHA256 n'apparaît qu'après le réglage de
+l'étape 3.5. Par défaut, l'événement dhcp observé ne donne pas le nom d'hôte.
+
+les regles:
+DNS:
+alert dns $HOME_NET any -> any any (msg:"AP - Resolution du domaine de
+telechargement"; flow:to_server; dns.query; content:"simpsonsavingss.com"; nocase;
+endswith; classtype:trojan-activity; sid:1000001; rev:1;)
+#L'URL:
+alert http $HOME_NET any -> $EXTERNAL_NET any (msg:"AP - Telechargement de
+BazarLoader"; flow:established,to_server; http.host; content:"simpsonsavingss.com";
+endswith; http.uri; content:"/bmdff/"; startswith; classtype:trojan-activity;
+sid:1000002; rev:1;)
+#Les adresses IP :
+alert ip $HOME_NET any -> [94.158.245.52,167.172.37.9,194.62.42.206] any (msg:"AP -
+Contact avec une IP malveillante"; classtype:trojan-activity; sid:1000003; rev:1;)
+#Le certificat:
+alert tls $EXTERNAL_NET any -> $HOME_NET any (msg:"AP - Certificat du C2";
+flow:established,to_client; tls.cert_subject; content:"CN=londonareloeli.uk";
+endswith; classtype:trojan-activity; sid:1000004; rev:1;)
+#L'empreinte du fichier:
+alert http any any -> any any (msg:"AP - Empreinte SHA256 de BazarLoader";
+filesha256:mauvais.sha256; classtype:trojan-activity; sid:1000005; rev:1;)
+
+Partie 4 — Détecter sans connaître l'IOC:
+4.1 Un exécutable reçu en HTTP:
+alert http $EXTERNAL_NET any -> $HOME_NET any (msg:"Executable Windows recu en HTTP
+hors Windows Update"; flow:established,to_client;
+flowbits:isnotset,labo.windowsupdate; file.data; content:"MZ"; depth:2; content:"This
+program cannot be run in DOS mode"; distance:0; within:128; classtype:bad-unknown;
+sid:1000007; rev:2;)
+
+4.2 Du TLS sans SNI:
+alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"Repetition de TLS sans SNI vers
+une meme IP"; flow:established,to_server; tls.sni; absent; threshold:type both, track
+by_dst, count 5, seconds 3600; classtype:bad-unknown; sid:1000008; rev:2;)
+
+4.3 L'énumération du domaine:
+alert smb $HOME_NET any -> any any (msg:"Enumeration SAMR du groupe domain admins";
+flow:established,to_server; dcerpc.iface:12345778-1234-abcd-ef00-0123456789ac;
+dcerpc.stub_data; content:"d|00|o|00|m|00|a|00|i|00|n|00|
+|00|a|00|d|00|m|00|i|00|n|00|s|00|"; nocase; classtype:bad-unknown; sid:1000009;
+rev:1;)
+
+4.4 La vérification de l'IP publique::
+alert tls $HOME_NET any -> $EXTERNAL_NET any (msg:"Poste qui verifie son IP
+publique"; flow:established,to_server; tls.sni; content:"myexternalip.com"; endswith;
+classtype:bad-unknown; sid:1000010; rev:1;)
+
+
+
+
+
+
+
